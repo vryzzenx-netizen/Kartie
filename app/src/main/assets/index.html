@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Москва</title>
+<link rel="stylesheet" href="leaflet.css">
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif;color:#14211f}
+#map{position:absolute;inset:0}
+#panel{position:absolute;left:0;right:0;bottom:0;z-index:1000;background:#fff;border-radius:16px 16px 0 0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));box-shadow:0 -2px 14px #0003}
+#row{display:flex;align-items:center;gap:14px}
+#arrow{width:64px;height:64px;transition:transform .15s linear;flex:none}
+#d{font-size:28px;font-weight:700;line-height:1.1}
+#sub{font-size:14px;color:#4b5d59}
+#st{font-size:13px;color:#4b5d59;margin:8px 0}
+#btns{display:flex;gap:8px;flex-wrap:wrap}
+button,select{font:inherit;font-size:15px;padding:9px 12px;border-radius:10px;border:1px solid #0b6e5f;background:#fff;color:#0b6e5f}
+button.main{background:#0b6e5f;color:#fff}
+</style></head><body>
+<div id="map"></div>
+<div id="panel">
+  <div id="row">
+    <svg id="arrow" viewBox="0 0 64 64"><polygon points="32,4 52,56 32,45 12,56" fill="#0b6e5f"/></svg>
+    <div><div id="d">Тапни по карте</div><div id="sub">чтобы поставить точку назначения</div></div>
+  </div>
+  <div id="st">Ищу GPS…</div>
+  <div id="btns">
+    <button id="bme">Я</button>
+    <button id="brt" class="main">Маршрут</button>
+    <select id="mode"><option value="foot">пешком</option><option value="car">на авто</option></select>
+    <button id="bdl">Сохранить район</button>
+    <button id="bclr">Сброс</button>
+  </div>
+</div>
+<script src="leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const S='tiles';
+const dbp=new Promise(r=>{try{const q=indexedDB.open('moscownav',1);q.onupgradeneeded=()=>q.result.createObjectStore(S);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}});
+async function tget(k){const d=await dbp;if(!d)return null;return new Promise(r=>{const q=d.transaction(S).objectStore(S).get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)})}
+async function tput(k,v){const d=await dbp;if(d)d.transaction(S,'readwrite').objectStore(S).put(v,k)}
+async function tile(z,x,y){const k=z+'/'+x+'/'+y;let b=await tget(k);if(b)return b;const r=await fetch('https://tile.openstreetmap.org/'+k+'.png');if(!r.ok)throw 0;b=await r.blob();tput(k,b);return b}
+const Cached=L.TileLayer.extend({createTile(c,done){const img=document.createElement('img');img.onload=()=>{URL.revokeObjectURL(img.src);done(null,img)};tile(c.z,c.x,c.y).then(b=>{img.src=URL.createObjectURL(b)}).catch(e=>done(e,img));return img}});
+
+const map=L.map('map',{zoomControl:false}).setView([55.7558,37.6173],11);
+new Cached('',{maxZoom:18}).addTo(map);
+
+let me=null,dest=null,destMk=null,rc=[],rl=null,cmp=null,gpsHd=null,wid=null,first=true;
+const meMk=L.circleMarker([0,0],{radius:8,color:'#fff',weight:3,fillColor:'#1769e0',fillOpacity:1});
+const accC=L.circle([0,0],{radius:1,color:'#1769e0',weight:1,fillOpacity:.1});
+const line=L.polyline([],{color:'#0b6e5f',weight:3,dashArray:'6 8',opacity:.7}).addTo(map);
+
+const R=6371000,rad=x=>x*Math.PI/180;
+function dist(a,b){const dl=rad(b.lat-a.lat),dg=rad(b.lng-a.lng);const h=Math.sin(dl/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dg/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function bearing(a,b){const y=Math.sin(rad(b.lng-a.lng))*Math.cos(rad(b.lat));const x=Math.cos(rad(a.lat))*Math.sin(rad(b.lat))-Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(rad(b.lng-a.lng));return(Math.atan2(y,x)*180/Math.PI+360)%360}
+const fmt=m=>m<1000?Math.round(m)+' м':(m/1000).toFixed(1)+' км';
+const SIDES=['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
+
+function aim(){
+  if(!rc.length)return dest;
+  let bi=0,bd=1e12;
+  rc.forEach((c,i)=>{const d=dist(me,{lat:c[1],lng:c[0]});if(d<bd){bd=d;bi=i}});
+  for(let i=bi;i<rc.length;i++){const p={lat:rc[i][1],lng:rc[i][0]};if(dist(me,p)>=40)return p}
+  return dest;
+}
+function upd(){
+  if(!me||!dest)return;
+  line.setLatLngs([me,dest]);
+  const a=aim(),brg=bearing(me,a),hd=cmp!=null?cmp:(gpsHd!=null?gpsHd:0);
+  $('arrow').style.transform='rotate('+(brg-hd)+'deg)';
+  $('d').textContent=fmt(dist(me,dest));
+  $('sub').textContent=(rc.length?'по маршруту, ':'напрямую, ')+SIDES[Math.round(brg/45)%8]+' '+Math.round(brg)+'°'+(cmp==null&&gpsHd==null?' (север сверху)':'');
+}
+function watch(){
+  if(wid!=null)navigator.geolocation.clearWatch(wid);
+  wid=navigator.geolocation.watchPosition(p=>{
+    me={lat:p.coords.latitude,lng:p.coords.longitude};
+    if(p.coords.heading!=null&&!isNaN(p.coords.heading)&&p.coords.speed>1)gpsHd=p.coords.heading;
+    meMk.setLatLng(me).addTo(map);accC.setLatLng(me).setRadius(p.coords.accuracy).addTo(map);
+    $('st').textContent='GPS ±'+Math.round(p.coords.accuracy)+' м · '+(navigator.onLine?'есть интернет':'офлайн');
+    if(first){first=false;map.setView(me,15)}
+    upd();
+  },e=>{$('st').textContent='Нет GPS: разреши геолокацию в настройках';setTimeout(watch,4000)},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+}
+watch();
+addEventListener('deviceorientationabsolute',e=>{if(e.alpha!=null){cmp=(360-e.alpha)%360;upd()}},true);
+
+map.on('click',e=>{
+  dest={lat:e.latlng.lat,lng:e.latlng.lng};
+  if(destMk)destMk.remove();
+  destMk=L.circleMarker(dest,{radius:9,color:'#fff',weight:3,fillColor:'#d6362b',fillOpacity:1}).addTo(map);
+  clearRoute();upd();
+  if(!me)$('d').textContent='Жду GPS…';
+});
+function clearRoute(){rc=[];if(rl){rl.remove();rl=null}}
+$('bme').onclick=()=>{if(me)map.setView(me,Math.max(map.getZoom(),15))};
+$('bclr').onclick=()=>{dest=null;if(destMk)destMk.remove();clearRoute();line.setLatLngs([]);$('d').textContent='Тапни по карте';$('sub').textContent='чтобы поставить точку назначения'};
+$('brt').onclick=async()=>{
+  if(!me||!dest){$('st').textContent='Нужны GPS и точка на карте';return}
+  $('st').textContent='Строю маршрут…';
+  try{
+    const m=$('mode').value;
+    const r=await fetch('https://routing.openstreetmap.de/routed-'+m+'/route/v1/driving/'+me.lng+','+me.lat+';'+dest.lng+','+dest.lat+'?overview=full&geometries=geojson');
+    const rt=(await r.json()).routes[0];
+    clearRoute();rc=rt.geometry.coordinates;
+    rl=L.geoJSON(rt.geometry,{style:{color:'#0b6e5f',weight:5}}).addTo(map);
+    $('st').textContent='Маршрут '+fmt(rt.distance)+', около '+Math.round(rt.duration/60)+' мин';
+    upd();
+  }catch(e){$('st').textContent='Маршрут строится только с интернетом. Стрелка ведёт напрямую.'}
+};
+const lx=(lo,z)=>Math.floor((lo+180)/360*2**z);
+const ly=(la,z)=>Math.floor((1-Math.log(Math.tan(rad(la))+1/Math.cos(rad(la)))/Math.PI)/2*2**z);
+$('bdl').onclick=async()=>{
+  const b=map.getBounds(),z0=map.getZoom(),z1=Math.min(z0+3,17),q=[];
+  for(let z=z0;z<=z1;z++){const x0=lx(b.getWest(),z),x1=lx(b.getEast(),z),y0=ly(b.getNorth(),z),y1=ly(b.getSouth(),z);for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)q.push([z,x,y])}
+  if(q.length>2500){$('st').textContent='Область слишком большая ('+q.length+' плиток). Приблизь карту.';return}
+  const total=q.length;let n=0;
+  await Promise.all(Array.from({length:6},async()=>{while(q.length){const t=q.pop();try{await tile(...t)}catch(e){}$('st').textContent='Сохранено '+(++n)+' из '+total}}));
+  $('st').textContent='Район сохранён: карта будет работать без интернета';
+};
+</script></body></html>
